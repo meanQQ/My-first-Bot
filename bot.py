@@ -81,7 +81,8 @@ async def cmd_start(message: Message) -> None:
         "Привет! Выбери режим работы бота ниже или сразу напиши свой вопрос.\n\n"
         "Команды:\n"
         "/mode — сменить режим\n"
-        "/reset — очистить память диалога",
+        "/reset — очистить память диалога\n"
+        "/help - раздел помощи",
         reply_markup=get_modes_keyboard(current_mode),
     )
 
@@ -94,6 +95,9 @@ async def cmd_mode(message: Message) -> None:
         reply_markup=get_modes_keyboard(current_mode),
     )
 
+@dp.message(Command("help"))
+async def cmd_help(message: Message) -> None:
+    await message.answer("Это раздел помощи.")
 
 @dp.callback_query(F.data.startswith("mode:"))
 async def on_mode_selected(callback: CallbackQuery) -> None:
@@ -163,6 +167,8 @@ async def handle_ai_message(message: Message) -> None:
 async def main() -> None:
     print("AI-бот с режимами запущен!")
     await dp.start_polling(bot)
+
+
 
 
 if __name__ == "__main__":
