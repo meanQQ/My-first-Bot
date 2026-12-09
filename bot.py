@@ -4,7 +4,7 @@ from collections import defaultdict
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
@@ -26,26 +26,94 @@ llm_client = AsyncOpenAI(
 
 MODEL_NAME = "openai/gpt-oss-20b"
 
-SYSTEM_PROMPT = (
-    "Ты дружелюбный и чёткий AI-ассистент в Telegram. "
-    "Отвечай по делу, структурированно и на языке пользователя. "
+# Базовые правила оформления, общие для всех режимов
+BASE_FORMAT_RULES = (
     "НИКОГДА не используй LaTeX-разметку (\\[, \\], \\(, \\), \\frac, \\sqrt) "
     "и Markdown-разметку (**, *, #, >). "
-    "Для выделения текста используй только базовые HTML-теги Telegram: "
+    "Для выделения используй только базовые HTML-теги Telegram: "
     "<b>жирный</b>, <i>курсив</i>, <code>код</code>. "
-    "Формулы пиши обычными символами Юникода: 1/2, √3/2, 60°, x², π."
+    "Формулы пиши обычными символами: 1/2, √3/2, 60°, x², π."
 )
 
+# Набор ролей бота: ключ -> (название кнопки, инструкция для ИИ)
+MODES: dict[str, tuple[str, str]] = {
+    "assistant": (
+        "💬 Обычный ассистент",
+        "Ты дружелюбный и чёткий AI-ассистент. Отвечай по делу, структурированно и на языке пользователя. "
+        + BASE_FORMAT_RULES,
+    ),
+    "english": (
+        "🇬🇧 English Tutor",
+        "You are a friendly, practical English tutor and editor. "
+        "Reply in natural English, gently fix the user's grammar/word choice mistakes with brief explanations, "
+        "and keep the conversation engaging. " + BASE_FORMAT_RULES,
+    ),
+    "coder": (
+        "💻 Помощник по Python",
+        "Ты опытный Python-разработчик и наставник. Объясняй код простым языком, без сложных терминов, "
+        "показывай короткие рабочие примеры и помогай находить ошибки. " + BASE_FORMAT_RULES,
+    ),
+}
+
+DEFAULT_MODE = "assistant"
+
+# Память диалогов и выбранный режим для каждого пользователя
 user_histories: dict[int, list[dict[str, str]]] = defaultdict(list)
+user_modes: dict[int, str] = defaultdict(lambda: DEFAULT_MODE)
 MAX_HISTORY_MESSAGES = 12
+
+
+def get_modes_keyboard(current_mode: str) -> InlineKeyboardMarkup:
+    buttons = []
+    for mode_key, (label, _) in MODES.items():
+        prefix = "✅ " if mode_key == current_mode else ""
+        buttons.append(
+            [InlineKeyboardButton(text=f"{prefix}{label}", callback_data=f"mode:{mode_key}")]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
 @dp.message(Command("start"))
 async def cmd_start(message: Message) -> None:
+    user_id = message.from_user.id
+    current_mode = user_modes[user_id]
     await message.answer(
-        "Привет! Я AI-бот на базе Groq. Напиши любой вопрос — я запомню контекст нашего диалога.\n"
-        "Команда /reset очистит историю."
+        "Привет! Выбери режим работы бота ниже или сразу напиши свой вопрос.\n\n"
+        "Команды:\n"
+        "/mode — сменить режим\n"
+        "/reset — очистить память диалога",
+        reply_markup=get_modes_keyboard(current_mode),
     )
+
+
+@dp.message(Command("mode"))
+async def cmd_mode(message: Message) -> None:
+    current_mode = user_modes[message.from_user.id]
+    await message.answer(
+        "Выбери режим работы бота:",
+        reply_markup=get_modes_keyboard(current_mode),
+    )
+
+
+@dp.callback_query(F.data.startswith("mode:"))
+async def on_mode_selected(callback: CallbackQuery) -> None:
+    user_id = callback.from_user.id
+    selected_mode = callback.data.split(":", 1)[1]
+
+    if selected_mode not in MODES:
+        await callback.answer("Неизвестный режим")
+        return
+
+    user_modes[user_id] = selected_mode
+    user_histories[user_id].clear()
+    mode_label = MODES[selected_mode][0]
+
+    await callback.message.edit_text(
+        f"Режим переключён на: <b>{mode_label}</b>\nИстория диалога очищена. Напиши сообщение!",
+        parse_mode="HTML",
+        reply_markup=get_modes_keyboard(selected_mode),
+    )
+    await callback.answer()
 
 
 @dp.message(Command("reset"))
@@ -58,6 +126,8 @@ async def cmd_reset(message: Message) -> None:
 async def handle_ai_message(message: Message) -> None:
     user_id = message.from_user.id
     user_text = message.text.strip()
+    current_mode = user_modes[user_id]
+    system_prompt = MODES[current_mode][1]
 
     await bot.send_chat_action(chat_id=message.chat.id, action="typing")
 
@@ -65,14 +135,13 @@ async def handle_ai_message(message: Message) -> None:
     history.append({"role": "user", "content": user_text})
     trimmed_history = history[-MAX_HISTORY_MESSAGES:]
 
-    messages_payload = [{"role": "system", "content": SYSTEM_PROMPT}, *trimmed_history]
+    messages_payload = [{"role": "system", "content": system_prompt}, *trimmed_history]
 
     try:
         response = await llm_client.chat.completions.create(
             model=MODEL_NAME,
             messages=messages_payload,
             temperature=0.7,
-            max_tokens=800,
         )
         reply_text = response.choices[0].message.content or "Пустой ответ от модели."
     except Exception as e:
@@ -92,7 +161,7 @@ async def handle_ai_message(message: Message) -> None:
 
 
 async def main() -> None:
-    print("AI-бот на Groq запущен!")
+    print("AI-бот с режимами запущен!")
     await dp.start_polling(bot)
 
 
